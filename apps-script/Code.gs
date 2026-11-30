@@ -66,6 +66,15 @@ function recordOrder(payload) {
 
     var now = new Date();
     var orderId = String(payload.orderId || Utilities.getUuid().slice(0, 8));
+
+    // An order saved offline may be sent again after a timeout. Skip it if
+    // it's already in the sheet so it never gets recorded twice.
+    if (sheet.getLastRow() > 1) {
+      var ids = sheet.getRange(2, 2, sheet.getLastRow() - 1, 1).getValues();
+      for (var k = 0; k < ids.length; k++) {
+        if (String(ids[k][0]) === orderId) return { ok: true, orderId: orderId, duplicate: true };
+      }
+    }
     var orderTotal = toMoney_(payload.subtotal);
     var finalPrice = toMoney_(payload.finalPrice);
 

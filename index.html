@@ -86,6 +86,9 @@
     flex-shrink: 0; background: rgba(255,255,255,.18); color: #fff; border: 0;
     padding: 9px 14px; border-radius: 10px; font-size: 14px; font-weight: 600;
   }
+  .hdr-actions { display: flex; gap: 8px; flex-shrink: 0; }
+  .pending-btn { background: var(--gold); color: #1a2233; }
+  @media (max-width: 400px) { header .sub { display: none; } }
 
   /* ---------- Register layout ---------- */
   .layout { display: flex; gap: 20px; max-width: 1400px; margin: 0 auto; padding: 0 20px 20px; }
@@ -256,6 +259,10 @@
     width: 72px; height: 72px; border-radius: 50%; background: #e6f6ed; color: var(--green);
     display: flex; align-items: center; justify-content: center; margin: 26px auto 10px; font-size: 38px; font-weight: 800;
   }
+  .success-icon.queued { background: #fff4d6; color: #b26a00; }
+  .pending-note { font-size: 14px; color: var(--muted); margin: 0 0 4px; }
+  .pending-status { font-size: 14px; text-align: center; min-height: 18px; color: var(--muted); }
+  .pending-status.err { color: var(--red); }
   .center { text-align: center; }
   .spinner { display: inline-block; width: 18px; height: 18px; border: 3px solid rgba(255,255,255,.4); border-top-color: #fff; border-radius: 50%; animation: spin .7s linear infinite; vertical-align: -3px; margin-right: 8px; }
   @keyframes spin { to { transform: rotate(360deg); } }
@@ -284,7 +291,10 @@
 <section id="app" class="hidden">
   <header>
     <div class="brand"><span class="logo">IndyDECA<span>.</span></span><span class="sub">Store Register</span></div>
-    <button class="hdr-btn" id="lockBtn">Lock</button>
+    <div class="hdr-actions">
+      <button class="hdr-btn pending-btn hidden" id="pendingBtn"></button>
+      <button class="hdr-btn" id="lockBtn">Lock</button>
+    </div>
   </header>
 
   <div class="layout">
@@ -345,9 +355,9 @@
 <!-- ================= SUCCESS MODAL ================= -->
 <div class="modal-wrap hidden" id="successModal">
   <div class="modal center">
-    <div class="success-icon">&#10003;</div>
+    <div class="success-icon" id="successIcon">&#10003;</div>
     <div class="modal-head">
-      <h2>Order Recorded</h2>
+      <h2 id="successTitle">Order Recorded</h2>
       <p id="successText"></p>
     </div>
     <div class="modal-foot">
@@ -356,14 +366,37 @@
   </div>
 </div>
 
+<!-- ================= UNSENT ORDERS MODAL ================= -->
+<div class="modal-wrap hidden" id="pendingModal">
+  <div class="modal">
+    <div class="modal-head">
+      <h2>Orders not sent yet</h2>
+      <p id="pendingText"></p>
+    </div>
+    <div class="modal-body">
+      <p class="pending-note">These are saved on this device only. They upload to the Google Sheet automatically when the connection works again. Don't clear this browser's data until they're sent.</p>
+      <div id="pendingLines"></div>
+    </div>
+    <div class="modal-foot">
+      <div class="pending-status" id="pendingStatus"></div>
+      <button class="btn-primary" id="sendNowBtn">Try sending now</button>
+      <button class="btn-secondary" id="exportBtn">Download as spreadsheet (CSV)</button>
+      <button class="btn-secondary" id="pendingCloseBtn">Close</button>
+    </div>
+  </div>
+</div>
+
 <script>
 /* =====================================================================
    CONFIG
    ---------------------------------------------------------------------
-   SCRIPT_URL: only needed if you host this page OUTSIDE Google Apps
-   Script (e.g. GitHub Pages). Paste your Apps Script Web App URL here
-   (ends in /exec). If this page is served by Apps Script itself, leave
-   it blank -- it will talk to the sheet automatically.
+   SCRIPT_URL: only needed if you use this page OUTSIDE Google Apps
+   Script (a downloaded copy, GitHub Pages, etc.). Paste your Apps
+   Script Web App URL here (ends in /exec). If this page is served by
+   Apps Script itself, leave it blank -- it talks to the sheet directly.
+
+   If the sheet can't be reached (no internet, link blocked), orders are
+   saved on the device and sent automatically once it can be reached.
    ===================================================================== */
 const SCRIPT_URL = "";
 const PASSCODE = "3322";
@@ -648,16 +681,31 @@ function submitOrder() {
   const btn = $("submitBtn");
   btn.disabled = true; btn.innerHTML = `<span class="spinner"></span>Submitting...`;
   $("submitError").classList.add("hidden");
+  const count = cartCount();
+  const summary = `Order <b>${esc(payload.orderId)}</b> &middot; ${count} item${count === 1 ? "" : "s"} &middot; <b>${money(payload.finalPrice)}</b>`;
 
   sendToSheet(payload)
     .then(res => {
-      if (res && res.ok === false) throw new Error(res.error || "The sheet rejected the order.");
-      $("confirmModal").classList.add("hidden");
-      $("successText").innerHTML = `Order <b>${esc(payload.orderId)}</b> &middot; ${cartCount()} item${cartCount() === 1 ? "" : "s"} &middot; <b>${money(payload.finalPrice)}</b>`;
-      $("successModal").classList.remove("hidden");
+      if (res && res.ok === false) { showSubmitError("The sheet rejected the order: " + (res.error || "unknown error")); return; }
+      showSuccess(false, summary);
+      flushQueue();   // connection works: send anything that was waiting
     })
-    .catch(err => showSubmitError("Could not save order: " + (err && err.message ? err.message : err) + ". Check your connection and try again."))
+    .catch(() => {
+      // Couldn't reach the sheet (offline, blocked, timed out). Keep the order on this device.
+      queueOrder(payload);
+      showSuccess(true, summary);
+    })
     .finally(() => { btn.disabled = false; btn.textContent = "Submit Order"; });
+}
+function showSuccess(queued, summary) {
+  $("confirmModal").classList.add("hidden");
+  $("successIcon").className = "success-icon" + (queued ? " queued" : "");
+  $("successIcon").innerHTML = queued ? "&#8987;" : "&#10003;";
+  $("successTitle").textContent = queued ? "Saved on this device" : "Order Recorded";
+  $("successText").innerHTML = summary + (queued
+    ? "<br><br>The Google Sheet can't be reached right now. This order will upload automatically when the connection works again."
+    : "");
+  $("successModal").classList.remove("hidden");
 }
 function showSubmitError(msg) { const e = $("submitError"); e.textContent = msg; e.classList.remove("hidden"); }
 function makeOrderId() {
@@ -668,18 +716,108 @@ function makeOrderId() {
 /* Sends the order to Google Sheets.
    - Inside Apps Script (HtmlService): uses google.script.run
    - Anywhere else: POSTs to SCRIPT_URL */
+function canSend() { return !!SCRIPT_URL || (typeof google !== "undefined" && !!(google.script && google.script.run)); }
+function withTimeout(promise, ms) {
+  return Promise.race([promise, new Promise((_, rej) => setTimeout(() => rej(new Error("Timed out")), ms))]);
+}
 function sendToSheet(payload) {
   if (typeof google !== "undefined" && google.script && google.script.run) {
-    return new Promise((resolve, reject) => {
+    return withTimeout(new Promise((resolve, reject) => {
       google.script.run.withSuccessHandler(resolve).withFailureHandler(reject).recordOrder(payload);
-    });
+    }), 25000);
   }
-  if (!SCRIPT_URL) return Promise.reject(new Error("Google Sheet not connected yet (SCRIPT_URL is empty)"));
-  return fetch(SCRIPT_URL, {
+  if (!SCRIPT_URL) return Promise.reject(new Error("Google Sheet not connected (SCRIPT_URL is empty)"));
+  return withTimeout(fetch(SCRIPT_URL, {
     method: "POST",
     headers: { "Content-Type": "text/plain;charset=utf-8" }, // avoids CORS preflight
     body: JSON.stringify(payload)
-  }).then(r => r.json());
+  }).then(r => r.json()), 25000);   // a blocked-site page isn't JSON, so it counts as a failure
+}
+
+/* =====================================================================
+   UNSENT ORDERS (saved on this device until the sheet can be reached)
+   ===================================================================== */
+const QUEUE_KEY = "indydeca_unsent_orders";
+let memoryQueue = [];          // fallback if this browser blocks storage
+let flushing = false;
+function loadQueue() {
+  try { const v = JSON.parse(localStorage.getItem(QUEUE_KEY) || "[]"); return Array.isArray(v) ? v : []; }
+  catch (e) { return memoryQueue.slice(); }
+}
+function saveQueue(q) {
+  memoryQueue = q.slice();
+  try { localStorage.setItem(QUEUE_KEY, JSON.stringify(q)); } catch (e) {}
+  renderPending();
+}
+function queueOrder(payload) { const q = loadQueue(); q.push(payload); saveQueue(q); }
+
+function flushQueue(manual) {
+  if (flushing) return Promise.resolve();
+  const q = loadQueue();
+  if (!q.length) { if (manual) setPendingStatus("Nothing left to send."); return Promise.resolve(); }
+  if (!canSend()) { if (manual) setPendingStatus("This copy isn't connected to a Google Sheet. Download the CSV instead.", true); return Promise.resolve(); }
+  flushing = true;
+  if (manual) setPendingStatus("Sending...");
+  let sent = 0;
+  const next = () => {
+    const cur = loadQueue();
+    if (!cur.length) return Promise.resolve("done");
+    const order = cur[0];
+    return sendToSheet(order).then(res => {
+      if (res && res.ok === false) throw Object.assign(new Error(res.error || "rejected"), { rejected: true });
+      saveQueue(loadQueue().filter(o => o.orderId !== order.orderId));
+      sent++;
+      return next();
+    });
+  };
+  return next()
+    .then(() => { if (manual) setPendingStatus(`Sent ${sent} order${sent === 1 ? "" : "s"}. All caught up!`); })
+    .catch(err => {
+      if (!manual) return;
+      if (err && err.rejected) setPendingStatus("The sheet rejected an order: " + err.message, true);
+      else setPendingStatus((sent ? `Sent ${sent}. ` : "") + "Still can't reach the Google Sheet. Try again later or download the CSV.", true);
+    })
+    .finally(() => { flushing = false; renderPending(); });
+}
+
+function renderPending() {
+  const q = loadQueue(), n = q.length;
+  const btn = $("pendingBtn");
+  btn.classList.toggle("hidden", !n);
+  btn.textContent = `${n} unsent`;
+  $("pendingText").textContent = `${n} order${n === 1 ? "" : "s"} waiting to upload.`;
+  $("pendingLines").innerHTML = q.map(o => {
+    const items = o.items.reduce((s, it) => s + (+it.qty || 0), 0);
+    return `<div class="rcpt-line"><span>${esc(o.orderId)} <span class="q">&middot; ${items} item${items === 1 ? "" : "s"}</span></span><span>${money(o.finalPrice)}</span></div>`;
+  }).join("");
+  if (!n && !$("pendingModal").classList.contains("hidden")) $("sendNowBtn").disabled = true;
+}
+function setPendingStatus(msg, isErr) { const e = $("pendingStatus"); e.textContent = msg; e.className = "pending-status" + (isErr ? " err" : ""); }
+function openPending() {
+  setPendingStatus(""); $("sendNowBtn").disabled = !loadQueue().length;
+  renderPending();
+  $("pendingModal").classList.remove("hidden"); document.body.classList.add("no-scroll");
+}
+function closePending() { $("pendingModal").classList.add("hidden"); document.body.classList.remove("no-scroll"); }
+
+/* CSV in the same columns as the Cart Inventory tab, so it can be pasted in. */
+function exportCsv() {
+  const q = loadQueue();
+  if (!q.length) { setPendingStatus("Nothing to download."); return; }
+  const cell = v => { const t = String(v == null ? "" : v); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+  const rows = [["Timestamp", "Order ID", "Product", "Category", "Unit Price", "Qty", "Line Total", "Order Total", "Final Price Charged"]];
+  q.forEach(o => {
+    const when = new Date(o.clientTime || Date.now()).toLocaleString();
+    o.items.forEach((it, i) => rows.push([when, o.orderId, it.name, it.category, (+it.price).toFixed(2), it.qty,
+      round2(it.price * it.qty).toFixed(2), i === 0 ? (+o.subtotal).toFixed(2) : "", i === 0 ? (+o.finalPrice).toFixed(2) : ""]));
+  });
+  const csv = rows.map(r => r.map(cell).join(",")).join("\r\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+  a.download = `IndyDECA-unsent-orders-${new Date().toISOString().slice(0, 10)}.csv`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  setPendingStatus("Downloaded. These orders stay saved here until they upload.");
 }
 
 function newOrder() {
@@ -719,6 +857,12 @@ $("backBtn").addEventListener("click", closeConfirm);
 $("submitBtn").addEventListener("click", submitOrder);
 $("newOrderBtn").addEventListener("click", newOrder);
 $("lockBtn").addEventListener("click", lock);
+$("pendingBtn").addEventListener("click", openPending);
+$("pendingCloseBtn").addEventListener("click", closePending);
+$("sendNowBtn").addEventListener("click", () => flushQueue(true));
+$("exportBtn").addEventListener("click", exportCsv);
+window.addEventListener("online", () => flushQueue());
+setInterval(() => { if (loadQueue().length) flushQueue(); }, 60000);
 window.addEventListener("resize", () => { if (window.innerWidth > 900 && $("cart").classList.contains("open")) closeCart(); });
 
 /* =====================================================================
@@ -728,6 +872,8 @@ buildKeypad();
 renderTabs();
 render();
 try { if (sessionStorage.getItem("deca_unlocked") === "1") unlock(); } catch (e) {}
+renderPending();
+flushQueue();
 </script>
 </body>
 </html>
